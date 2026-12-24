@@ -55,9 +55,28 @@ MODELS = {
                    "Visual-RFT (Liu et al. 2025), Qwen2-VL 2B RFT checkpoint"),
     "mobilevlm": ("mobilevlm", ["mtgv/MobileVLM-1.7B"], "MobileVLM-1.7B", "https://github.com/Meituan-AutoML/MobileVLM",
                   "MobileVLM 1.7B (Chu et al. 2023)"),
+    # ---- Phase 4 VLM (registry 14.17: 7-11B, <= 24 GB, one per GPU); run names vlm_p4_*, not built by build_p3
+    "p4_llava15": ("itt", ["llava-hf/llava-1.5-7b-hf"], "llava-1.5-7b-hf", None, "LLaVA-1.5 7B (Liu et al. 2024)"),
+    "p4_llava_next": ("itt", ["llava-hf/llava-v1.6-mistral-7b-hf"], "llava-v1.6-mistral-7b-hf", None,
+                      "LLaVA-NeXT Mistral 7B (Liu et al. 2024)"),
+    "p4_idefics2": ("itt", ["HuggingFaceM4/idefics2-8b"], "idefics2-8b", None, "Idefics2 8B (Laurencon et al. 2024)"),
+    "p4_idefics3": ("itt", ["HuggingFaceM4/Idefics3-8B-Llama3"], "Idefics3-8B", None, "Idefics3 8B (Laurencon et al. 2024)"),
+    "p4_phi4mm": ("itt", ["microsoft/Phi-4-multimodal-instruct"], "Phi-4-multimodal-instruct", None,
+                  "Phi-4-Multimodal 5.6B (Microsoft 2025)"),
+    "p4_video_llava": ("itt", ["LanguageBind/Video-LLaVA-7B-hf"], "Video-LLaVA-7B-hf", None,
+                       "Video-LLaVA 7B (Lin et al. 2024), still images"),
+    "p4_llava_cot": ("itt", ["Xkev/Llama-3.2V-11B-cot"], "Llama-3.2V-11B-cot", None, "LLaVA-CoT 11B (Xu et al. 2024)"),
+    "p4_vision_r1": ("itt", ["Osilly/Vision-R1-7B"], "Vision-R1-7B", None, "Vision-R1 7B (Huang et al. 2025)"),
+    "p4_mm_eureka": ("itt", ["FanqingM/MM-Eureka-Qwen-7B"], "MM-Eureka-Qwen-7B", None, "MM-Eureka 7B (Meng et al. 2025)"),
+    "p4_openvlthinker": ("itt", ["ydeng9/OpenVLThinker-7B"], "OpenVLThinker-7B", None, "OpenVLThinker 7B (Deng et al. 2025)"),
+    "p4_r1_onevision": ("itt", ["Fancy-MLLM/R1-Onevision-7B"], "R1-Onevision-7B", None, "R1-Onevision 7B (Yang et al. 2025)"),
+    "p4_mulberry": ("itt", ["HuanjinYao/Mulberry_qwen2vl_7b"], "Mulberry_qwen2vl_7b", None, "Mulberry 7B (Yao et al. 2024)"),
+    "p4_instructblip": ("plain", ["Salesforce/instructblip-vicuna-7b"], "instructblip-vicuna-7b", None,
+                        "InstructBLIP Vicuna 7B (Dai et al. 2023)"),
     "roborefer": ("none", ["Zhoues/RoboRefer-2B-SFT"], "RoboRefer", "https://github.com/Zhoues/RoboRefer",
                   "RoboRefer 2B (Zhou et al. 2025)"),
 }
+MAXTOK = int(os.environ.get("VLM_MAXTOK", "16"))      # reasoning models: 512, answer after </think>
 BUNNY_SYS = ("A chat between a curious user and an artificial intelligence assistant. The assistant gives helpful, "
              "detailed, and polite answers to the user's questions.")
 
@@ -91,7 +110,7 @@ def scenes(n=100, size=224, seed=777):
 
 
 def pick(reply, options):
-    r = reply.lower()
+    r = reply.split("</think>")[-1].lower()
     hits = [(r.find(o), o) for o in options if o in r]
     return min(hits)[1] if hits else None
 
@@ -158,8 +177,18 @@ def build(kind, mid, dev, repo_dir):
             msgs = [{"role": "user", "content": [{"type": "image", "image": img}, {"type": "text", "text": q}]}]
             inp = proc.apply_chat_template(msgs, add_generation_prompt=True, tokenize=True, return_dict=True,
                                            return_tensors="pt").to(dev)
-            out = model.generate(**inp, max_new_tokens=16, do_sample=False)
+            out = model.generate(**inp, max_new_tokens=MAXTOK, do_sample=False)
             return proc.decode(out[0, inp["input_ids"].shape[1]:], skip_special_tokens=True)
+        return ans
+    if kind == "plain":
+        proc = T.AutoProcessor.from_pretrained(mid)
+        model = T.AutoModelForImageTextToText.from_pretrained(mid, torch_dtype=dt).to(dev).eval()
+
+        def ans(img, q):
+            inp = proc(images=img, text=q, return_tensors="pt").to(dev)
+            inp["pixel_values"] = inp["pixel_values"].to(dt)
+            out = model.generate(**inp, max_new_tokens=MAXTOK, do_sample=False)[0]
+            return proc.decode(tail_ids(out, inp["input_ids"].shape[1]), skip_special_tokens=True)
         return ans
     if kind == "kosmos":
         proc = T.AutoProcessor.from_pretrained(mid)
@@ -168,7 +197,7 @@ def build(kind, mid, dev, repo_dir):
         def ans(img, q):
             inp = proc(text=f"<grounding> Question: {q} Answer:", images=img, return_tensors="pt").to(dev)
             inp["pixel_values"] = inp["pixel_values"].to(dt)
-            out = model.generate(**inp, max_new_tokens=16, do_sample=False)
+            out = model.generate(**inp, max_new_tokens=MAXTOK, do_sample=False)
             return proc.batch_decode(out[:, inp["input_ids"].shape[1]:], skip_special_tokens=True)[0]
         return ans
     if kind == "moondream":
@@ -215,7 +244,7 @@ def build(kind, mid, dev, repo_dir):
             else:
                 px = model.get_vision_tower().image_processor(images=img, return_tensors="pt")["pixel_values"]
             px = px.to(dev, dtype=model.dtype)
-            out = model.generate(ids, attention_mask=torch.ones_like(ids), images=px, max_new_tokens=16,
+            out = model.generate(ids, attention_mask=torch.ones_like(ids), images=px, max_new_tokens=MAXTOK,
                                  do_sample=False, use_cache=True)[0]
             return tok.decode(tail_ids(out, ids.shape[1]), skip_special_tokens=True)
         return ans
@@ -232,7 +261,7 @@ def build(kind, mid, dev, repo_dir):
             inp = {k: (v.to(dev) if torch.is_tensor(v) else v) for k, v in inp.items()}
             if "pixel_values" in inp:
                 inp["pixel_values"] = inp["pixel_values"].to(dt)
-            out = model.generate(**inp, max_new_tokens=16, do_sample=False)[0]
+            out = model.generate(**inp, max_new_tokens=MAXTOK, do_sample=False)[0]
             return proc.tokenizer.decode(tail_ids(out, inp["input_ids"].shape[1]), skip_special_tokens=True)
         return ans
     if kind == "deepseek_vl2":
@@ -248,7 +277,7 @@ def build(kind, mid, dev, repo_dir):
             emb = model.prepare_inputs_embeds(**p)
             out = model.language.generate(inputs_embeds=emb, attention_mask=p.attention_mask,
                                           pad_token_id=tok.eos_token_id, bos_token_id=tok.bos_token_id,
-                                          eos_token_id=tok.eos_token_id, max_new_tokens=16, do_sample=False,
+                                          eos_token_id=tok.eos_token_id, max_new_tokens=MAXTOK, do_sample=False,
                                           use_cache=True)
             return tok.decode(out[0].cpu().tolist(), skip_special_tokens=True)
         return ans
@@ -262,7 +291,7 @@ def build(kind, mid, dev, repo_dir):
 
         def ans(img, q):
             args = type("Args", (), {"model_path": mid, "image_file": path_of(img), "prompt": q, "conv_mode": "v1",
-                                     "temperature": 0, "top_p": None, "num_beams": 1, "max_new_tokens": 16,
+                                     "temperature": 0, "top_p": None, "num_beams": 1, "max_new_tokens": MAXTOK,
                                      "load_8bit": False, "load_4bit": False})()
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
@@ -313,6 +342,11 @@ def main():
                       note + f"; {sub}; parsable replies {n_ok}/{n}")
     except Exception as e:
         return finish(run, "blocked", f"{type(e).__name__}: {str(e)[:300]}", notes=note)
+    finally:
+        if os.environ.get("VLM_CLEANUP") and "mid" in locals():             # Phase 4 weights: free the disk
+            import shutil
+            d = Path(os.environ.get("HF_HOME", "")) / "hub" / ("models--" + mid.replace("/", "--"))
+            shutil.rmtree(d, ignore_errors=True)
 
 
 if __name__ == "__main__":
