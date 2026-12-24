@@ -49,6 +49,12 @@ MODELS = {
                      "https://github.com/deepseek-ai/DeepSeek-VL2", "DeepSeek-VL2 tiny (Wu et al. 2024)"),
     "mobilevlm_v2": ("mobilevlm", ["mtgv/MobileVLM_V2-1.7B"], "MobileVLM_V2",
                      "https://github.com/Meituan-AutoML/MobileVLM", "MobileVLM V2 1.7B (Chu et al. 2024)"),
+    "qwen2vl": ("itt", ["Qwen/Qwen2-VL-2B-Instruct"], "Qwen2-VL-2B-Instruct", None, "Qwen2-VL 2B (Wang et al. 2024)"),
+    "kosmos2": ("kosmos", ["microsoft/kosmos-2-patch14-224"], "kosmos-2", None, "Kosmos-2 (Peng et al. 2023)"),
+    "visual_rft": ("itt", ["Zery/Qwen2-VL-2B_visual_rft_lisa_IoU_reward"], "visual_rft", None,
+                   "Visual-RFT (Liu et al. 2025), Qwen2-VL 2B RFT checkpoint"),
+    "mobilevlm": ("mobilevlm", ["mtgv/MobileVLM-1.7B"], "MobileVLM-1.7B", "https://github.com/Meituan-AutoML/MobileVLM",
+                  "MobileVLM 1.7B (Chu et al. 2023)"),
     "roborefer": ("none", ["Zhoues/RoboRefer-2B-SFT"], "RoboRefer", "https://github.com/Zhoues/RoboRefer",
                   "RoboRefer 2B (Zhou et al. 2025)"),
 }
@@ -106,6 +112,7 @@ def resolve(cands, term):
 
 
 def clone(url, name):
+    name = {"mobilevlm": "mobilevlm_v2"}.get(name, name)            # one checkout of the MobileVLM repository
     d = EXT / name
     if not d.exists():
         EXT.mkdir(exist_ok=True)
@@ -154,6 +161,16 @@ def build(kind, mid, dev, repo_dir):
             out = model.generate(**inp, max_new_tokens=16, do_sample=False)
             return proc.decode(out[0, inp["input_ids"].shape[1]:], skip_special_tokens=True)
         return ans
+    if kind == "kosmos":
+        proc = T.AutoProcessor.from_pretrained(mid)
+        model = T.AutoModelForImageTextToText.from_pretrained(mid, torch_dtype=dt).to(dev).eval()
+
+        def ans(img, q):
+            inp = proc(text=f"<grounding> Question: {q} Answer:", images=img, return_tensors="pt").to(dev)
+            inp["pixel_values"] = inp["pixel_values"].to(dt)
+            out = model.generate(**inp, max_new_tokens=16, do_sample=False)
+            return proc.batch_decode(out[:, inp["input_ids"].shape[1]:], skip_special_tokens=True)[0]
+        return ans
     if kind == "moondream":
         model = T.AutoModelForCausalLM.from_pretrained(mid, trust_remote_code=True, torch_dtype=dt).to(dev).eval()
         tok = None if hasattr(model, "query") else T.AutoTokenizer.from_pretrained(mid)
@@ -178,6 +195,9 @@ def build(kind, mid, dev, repo_dir):
         tok = T.AutoTokenizer.from_pretrained(mid, trust_remote_code=True)
         model = T.AutoModelForCausalLM.from_pretrained(mid, trust_remote_code=True, torch_dtype=torch.float16)
         model = model.to(dev).eval()
+        vt = getattr(model, "get_vision_tower", None)          # vision tower may be built lazily on the CPU
+        if vt is not None and vt() is not None:
+            vt().to(dev, dtype=model.dtype)
         use_tpl = bool(getattr(tok, "chat_template", None)) and "Bunny" not in mid and "SpatialBot" not in mid
 
         def ans(img, q):
