@@ -3,7 +3,7 @@
 <!-- registry:begin (Physical AI Model Taxonomy & Registry v1.3, 13.5) -->
 | Registry field | Value |
 | --- | --- |
-| Primary function | `reasoning.visual_qa` |
+| Primary function | `semantics.visual_language_understanding` |
 | Learning paradigm (method) | multi-stage (original training; inference only here) |
 | weights_origin | public |
 | evidence_level | not_applicable (inference only, not a TrainingRun) |
