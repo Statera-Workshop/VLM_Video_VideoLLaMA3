@@ -78,8 +78,8 @@ MODELS = {
                      "InstructBLIP Flan-T5-XL 4B (Dai et al. 2023)"),
     "janus_pro": ("itt", ["deepseek-community/Janus-Pro-1B"], "Janus-Pro-1B", None,
                   "Janus-Pro 1B (Chen et al. 2025), transformers port"),
-    "janus": ("itt", ["deepseek-community/Janus-1.3B", "deepseek-ai/Janus-1.3B"], "Janus-1.3B", None,
-              "Janus 1.3B (Wu et al. 2024)"),
+    "janus": ("janus", ["deepseek-ai/Janus-1.3B"], "Janus-1.3B", "https://github.com/deepseek-ai/Janus",
+              "Janus 1.3B (Wu et al. 2024), authors' janus package"),
     "qwen25_omni": ("omni", ["Qwen/Qwen2.5-Omni-3B"], "Qwen2.5-Omni-3B", None,
                     "Qwen2.5-Omni 3B (Xu et al. 2025), thinker only (text output)"),
     "deepseek_vl": ("deepseek_vl", ["deepseek-ai/deepseek-vl-1.3b-chat"], "deepseek-vl-1.3b-chat",
@@ -271,8 +271,12 @@ def build(kind, mid, dev, repo_dir):
         return ans
     if kind == "llava":
         tok = T.AutoTokenizer.from_pretrained(mid, trust_remote_code=True)
-        model = T.AutoModelForCausalLM.from_pretrained(mid, trust_remote_code=True, torch_dtype=torch.float16)
-        model = model.to(dev).eval()
+        if "nanoLLaVA" in mid:                       # 12-31: parts built on the CPU at load -> place by device_map
+            model = T.AutoModelForCausalLM.from_pretrained(mid, trust_remote_code=True, torch_dtype=torch.float16,
+                                                           device_map={"": 0}).eval()
+        else:
+            model = T.AutoModelForCausalLM.from_pretrained(mid, trust_remote_code=True, torch_dtype=torch.float16)
+            model = model.to(dev).eval()
         vt = getattr(model, "get_vision_tower", None)          # vision tower may be built lazily on the CPU
         if vt is not None and vt() is not None:
             vt().to(dev, dtype=model.dtype)
@@ -358,6 +362,23 @@ def build(kind, mid, dev, repo_dir):
             out = model.generate(**inp, max_new_tokens=MAXTOK, do_sample=False)
             return proc.batch_decode(out[:, inp["input_ids"].shape[1]:], skip_special_tokens=True)[0]
         return ans
+    if kind == "janus":
+        from janus.models import MultiModalityCausalLM, VLChatProcessor
+        proc = VLChatProcessor.from_pretrained(mid)
+        tok = proc.tokenizer
+        model = MultiModalityCausalLM.from_pretrained(mid, trust_remote_code=True).to(dt).to(dev).eval()
+
+        def ans(img, q):
+            conv = [{"role": "User", "content": "<image_placeholder>\n" + q, "images": ["x"]},
+                    {"role": "Assistant", "content": ""}]
+            p = proc(conversations=conv, images=[img], force_batchify=True).to(dev)
+            emb = model.prepare_inputs_embeds(**p)
+            out = model.language_model.generate(inputs_embeds=emb, attention_mask=p.attention_mask,
+                                                pad_token_id=tok.eos_token_id, bos_token_id=tok.bos_token_id,
+                                                eos_token_id=tok.eos_token_id, max_new_tokens=MAXTOK,
+                                                do_sample=False, use_cache=True)
+            return tok.decode(out[0].cpu().tolist(), skip_special_tokens=True)
+        return ans
     if kind == "deepseek_vl":
         from deepseek_vl.models import VLChatProcessor
         proc = VLChatProcessor.from_pretrained(mid)
@@ -376,10 +397,10 @@ def build(kind, mid, dev, repo_dir):
             return tok.decode(out[0].cpu().tolist(), skip_special_tokens=True)
         return ans
     if kind == "coca":
-        import open_clip
-        model, _, pre = open_clip.create_model_and_transforms("hf-hub:" + mid)
+        import open_clip                                   # 12-31: the hf-hub id has no open_clip_config.json
+        model, _, pre = open_clip.create_model_and_transforms("coca_ViT-B-32", pretrained="laion2b_s13b_b90k")
         model = model.to(dev).eval()
-        tokz = open_clip.get_tokenizer("hf-hub:" + mid)
+        tokz = open_clip.get_tokenizer("coca_ViT-B-32")
 
         def ans(img, q):
             ops = opts_of(q)
@@ -417,6 +438,7 @@ def build(kind, mid, dev, repo_dir):
 
         def ans(img, q):
             inp = proc(img, return_tensors="pt").to(dev)
+            inp["pixel_values"] = inp["pixel_values"].to(dt)
             out = model.generate(**inp, do_sample=False, tokenizer=proc.tokenizer, stop_strings="<|im_end|>",
                                  max_new_tokens=32)
             return proc.decode(out[0, inp["input_ids"].shape[1]:], skip_special_tokens=True)
