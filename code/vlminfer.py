@@ -366,7 +366,12 @@ def build(kind, mid, dev, repo_dir):
         from janus.models import MultiModalityCausalLM, VLChatProcessor
         proc = VLChatProcessor.from_pretrained(mid)
         tok = proc.tokenizer
-        model = MultiModalityCausalLM.from_pretrained(mid, trust_remote_code=True).to(dt).to(dev).eval()
+        cfg = T.AutoConfig.from_pretrained(mid, trust_remote_code=True)
+        for sub in ("language_config", "vision_config"):              # 12-31: no flash-attn on the server
+            c_ = getattr(cfg, sub, None)
+            if c_ is not None:
+                setattr(c_, "_attn_implementation", "eager")
+        model = MultiModalityCausalLM.from_pretrained(mid, config=cfg, trust_remote_code=True).to(dt).to(dev).eval()
 
         def ans(img, q):
             conv = [{"role": "User", "content": "<image_placeholder>\n" + q, "images": ["x"]},
