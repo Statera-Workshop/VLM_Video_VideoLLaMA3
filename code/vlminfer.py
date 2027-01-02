@@ -470,7 +470,8 @@ def build(kind, mid, dev, repo_dir):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 r = model.infer(tok, prompt="<image>\nFree OCR. ", image_file=path_of(img), output_path=str(outd),
-                                base_size=1024, image_size=640, crop_mode=False, save_results=False, eval_mode=True)
+                                base_size=1024, image_size=640, crop_mode="OCR-2" in mid, save_results=False,
+                                eval_mode=True)
             return r if isinstance(r, str) and r else buf.getvalue()
         return ans
     raise RuntimeError("loader not wired (repository-specific pipeline; code cloned to ext/)")
